@@ -24,15 +24,30 @@ from typing import List, Optional, Tuple
 
 from services.firebase_admin_service import (
     delete_template_blob,
+    delete_template_metadata,
     download_template_bytes,
+    get_template_metadata,
+    list_template_metadata,
+    save_template_metadata,
     upload_template_bytes,
 )
 
-STORAGE_ROOT = os.path.abspath(
+STORAGE_ROOT = os.path.realpath(
     os.path.join(os.path.dirname(__file__), "..", "storage", "templates")
 )
 MAX_TEMPLATE_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB
 ALLOWED_CATEGORIES = ("class_notes", "webinar_notes")
+
+
+def _is_within_directory(base_dir: str, target_path: str) -> bool:
+    """Canonical path containment check using os.path.commonpath."""
+    try:
+        base_real = os.path.realpath(base_dir)
+        target_real = os.path.realpath(target_path)
+        return os.path.commonpath([base_real, target_real]) == base_real
+    except ValueError:
+        # Cross-drive path on Windows or invalid path
+        return False
 
 
 def _safe_id(raw_id: str) -> str:
@@ -46,8 +61,8 @@ def _safe_id(raw_id: str) -> str:
 
 def _user_dir(user_id: str) -> str:
     safe_uid = _safe_id(user_id)
-    path = os.path.abspath(os.path.join(STORAGE_ROOT, safe_uid))
-    if not path.startswith(STORAGE_ROOT):
+    path = os.path.realpath(os.path.join(STORAGE_ROOT, safe_uid))
+    if not _is_within_directory(STORAGE_ROOT, path):
         raise ValueError("Invalid user storage path")
     os.makedirs(path, exist_ok=True)
     return path
@@ -136,8 +151,10 @@ def save_uploaded_template(
     }
 
     items = _load_index(user_id)
+    items = [it for it in items if it.get("templateId") != record["templateId"]]
     items.insert(0, record)
     _save_index(user_id, items)
+    save_template_metadata(_safe_id(user_id), record)
     return record
 
 
@@ -170,23 +187,63 @@ def save_customized_template(
     }
 
     items = _load_index(user_id)
+    items = [it for it in items if it.get("templateId") != template_id]
     items.insert(0, record)
     _save_index(user_id, items)
+    save_template_metadata(_safe_id(user_id), record)
     return record
 
 
+def _merge_by_id(local_items: List[dict], remote_items: Optional[List[dict]]) -> List[dict]:
+    """Deduplicates records strictly by templateId; prefers newer updatedAt."""
+    by_id = {}
+    for item in (remote_items or []):
+        tid = item.get("templateId")
+        if tid:
+            by_id[tid] = item
+    for item in local_items:
+        tid = item.get("templateId")
+        if not tid:
+            continue
+        existing = by_id.get(tid)
+        if not existing:
+            by_id[tid] = item
+        else:
+            local_ts = str(item.get("updatedAt") or "")
+            remote_ts = str(existing.get("updatedAt") or "")
+            if local_ts >= remote_ts:
+                by_id[tid] = {**existing, **item}
+    return sorted(by_id.values(), key=lambda x: str(x.get("updatedAt") or ""), reverse=True)
+
+
 def list_user_templates(user_id: str, category: Optional[str] = None) -> List[dict]:
-    items = _load_index(user_id)
+    safe_uid = _safe_id(user_id)
+    local_items = _load_index(safe_uid)
+    remote_items = list_template_metadata(safe_uid, category=category)
+    merged = _merge_by_id(local_items, remote_items)
+    if remote_items is not None:
+        # Refresh local cache from durable Firestore truth (without filtering out other categories)
+        all_merged = _merge_by_id(local_items, list_template_metadata(safe_uid))
+        _save_index(safe_uid, all_merged)
     if category in ALLOWED_CATEGORIES:
-        return [t for t in items if t.get("category") == category]
-    return items
+        return [t for t in merged if t.get("category") == category]
+    return merged
 
 
 def get_user_template(user_id: str, template_id: str) -> Optional[dict]:
+    safe_uid = _safe_id(user_id)
     safe_tid = _safe_id(template_id)
-    for item in _load_index(user_id):
+    for item in _load_index(safe_uid):
         if item.get("templateId") == safe_tid:
             return item
+    # Cache miss (e.g., Render restart): recover metadata from Firestore
+    remote = get_template_metadata(safe_uid, safe_tid)
+    if remote:
+        items = _load_index(safe_uid)
+        items = [it for it in items if it.get("templateId") != safe_tid]
+        items.insert(0, remote)
+        _save_index(safe_uid, items)
+        return remote
     return None
 
 
@@ -194,8 +251,8 @@ def get_uploaded_template_path(user_id: str, template_id: str, allow_storage_res
     safe_uid = _safe_id(user_id)
     safe_tid = _safe_id(template_id)
     user_folder = _user_dir(safe_uid)
-    path = os.path.abspath(os.path.join(user_folder, f"{safe_tid}.docx"))
-    if not path.startswith(user_folder):
+    path = os.path.realpath(os.path.join(user_folder, f"{safe_tid}.docx"))
+    if not _is_within_directory(user_folder, path):
         return None
 
     # Local cache hit
@@ -253,46 +310,51 @@ def update_user_template(
 
     target["updatedAt"] = _now_iso()
     _save_index(user_id, items)
+    save_template_metadata(_safe_id(user_id), target)
     return target
 
 
 def set_active_template(user_id: str, template_id: str, category: str) -> Optional[dict]:
+    safe_uid = _safe_id(user_id)
     safe_tid = _safe_id(template_id)
-    items = _load_index(user_id)
+    items = _merge_by_id(_load_index(safe_uid), list_template_metadata(safe_uid))
     target = None
     for item in items:
         if item.get("category") == category:
             is_match = item.get("templateId") == safe_tid
-            item["isActive"] = is_match
-            if is_match:
+            if item.get("isActive") != is_match:
+                item["isActive"] = is_match
                 item["updatedAt"] = _now_iso()
+                save_template_metadata(safe_uid, item)
+            if is_match:
                 target = item
-    _save_index(user_id, items)
+    _save_index(safe_uid, items)
     return target
 
 
 def delete_user_template(user_id: str, template_id: str) -> bool:
+    safe_uid = _safe_id(user_id)
     safe_tid = _safe_id(template_id)
-    items = _load_index(user_id)
+    items = _load_index(safe_uid)
     remaining = []
     deleted = False
     for item in items:
         if item.get("templateId") == safe_tid:
             deleted = True
             if item.get("templateType") == "uploaded":
-                file_path = os.path.join(_user_dir(user_id), f"{safe_tid}.docx")
-                if os.path.exists(file_path):
+                file_path = os.path.realpath(os.path.join(_user_dir(safe_uid), f"{safe_tid}.docx"))
+                if _is_within_directory(_user_dir(safe_uid), file_path) and os.path.exists(file_path):
                     try:
                         os.remove(file_path)
                     except OSError:
                         pass
-                delete_template_blob(_safe_id(user_id), safe_tid)
+                delete_template_blob(safe_uid, safe_tid)
         else:
             remaining.append(item)
 
     if deleted:
-        _save_index(user_id, remaining)
-        return True
+        _save_index(safe_uid, remaining)
 
-    # Even if local index.json was lost (e.g., Render restart), remove blob from Firebase Storage
-    return delete_template_blob(_safe_id(user_id), safe_tid)
+    meta_deleted = delete_template_metadata(safe_uid, safe_tid)
+    blob_deleted = delete_template_blob(safe_uid, safe_tid)
+    return deleted or meta_deleted or blob_deleted

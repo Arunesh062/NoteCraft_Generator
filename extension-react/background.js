@@ -15,7 +15,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.action === 'CHECK_STATUS') {
-    checkStatus(message.sessionId)
+    checkStatus(message.sessionId, message.idToken || null)
       .then((res) => sendResponse(res))
       .catch((err) => sendResponse({ ok: false, error: err.message }));
     return true; // Keep channel open for async response
@@ -99,9 +99,15 @@ async function finalizeSession(data, idToken = null) {
 /**
  * Checks session processing status on backend.
  */
-async function checkStatus(sessionId) {
+async function checkStatus(sessionId, idToken = null) {
   try {
-    const response = await fetch(`${BACKEND_URL}/status?session_id=${sessionId}`);
+    const headers = {};
+    if (idToken) {
+      headers['Authorization'] = `Bearer ${idToken}`;
+    }
+    const response = await fetch(`${BACKEND_URL}/status?session_id=${encodeURIComponent(sessionId)}`, {
+      headers
+    });
     if (!response.ok) {
       return { ok: false, status: response.status, error: 'Status check failed' };
     }

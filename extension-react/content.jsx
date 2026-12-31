@@ -175,6 +175,30 @@ import { BACKEND_URL } from './config.js';
     mediaRecorder = recorder;
   }
 
+  // Request a fresh Firebase ID token from the React AuthContext (survives >1h recordings)
+  function requestFreshToken(fallbackToken) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          window.removeEventListener('nc-token-response', onResp);
+          resolve(fallbackToken || null);
+        }
+      }, 1500);
+      const onResp = (ev) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          window.removeEventListener('nc-token-response', onResp);
+          resolve(ev?.detail?.token || fallbackToken || null);
+        }
+      };
+      window.addEventListener('nc-token-response', onResp);
+      window.dispatchEvent(new CustomEvent('nc-request-token'));
+    });
+  }
+
   async function stopRecording() {
     if (!isRecording) return;
     isRecording = false;
@@ -186,11 +210,11 @@ import { BACKEND_URL } from './config.js';
 
     chrome.storage.local.set({ currentState: 'processing' });
 
-    chrome.storage.local.get(['selectedMode', 'nc_note_category', 'nc_active_templates', 'nc_current_uid', 'nc_id_token'], (res) => {
+    chrome.storage.local.get(['selectedMode', 'nc_note_category', 'nc_active_templates', 'nc_current_uid', 'nc_id_token'], async (res) => {
       const mode = res.selectedMode || 'mom';
       const noteCategory = res.nc_note_category || 'class_notes';
       const uid = res.nc_current_uid || null;
-      const idToken = res.nc_id_token || null;
+      const idToken = await requestFreshToken(res.nc_id_token || null);
       const allActiveTemplates = res.nc_active_templates || {};
       const userTemplatesMap = (uid && allActiveTemplates[uid] && typeof allActiveTemplates[uid] === 'object')
         ? allActiveTemplates[uid]
@@ -238,36 +262,40 @@ import { BACKEND_URL } from './config.js';
   function startPolling() {
     let failCount = 0;
     const pollId = setInterval(() => {
-      chrome.runtime.sendMessage({
-        action: 'CHECK_STATUS',
-        sessionId: currentSession
-      }, (response) => {
-        if (chrome.runtime.lastError || !response || !response.ok) {
-          failCount++;
-          if (failCount >= 3) {
-            clearInterval(pollId);
-            alert("Lost connection to NoteCraft Backend. Polling stopped.");
-            chrome.storage.local.set({ currentState: 'idle' });
+      chrome.storage.local.get(['nc_id_token'], async (tokRes) => {
+        const idToken = await requestFreshToken(tokRes?.nc_id_token || null);
+        chrome.runtime.sendMessage({
+          action: 'CHECK_STATUS',
+          sessionId: currentSession,
+          idToken
+        }, (response) => {
+          if (chrome.runtime.lastError || !response || !response.ok) {
+            failCount++;
+            if (failCount >= 3) {
+              clearInterval(pollId);
+              alert("Lost connection to NoteCraft Backend. Polling stopped.");
+              chrome.storage.local.set({ currentState: 'idle' });
+            }
+            return;
           }
-          return;
-        }
 
-        const data = response.data;
-        if (data.status === 'ready' || data.status === 'ready_with_warnings') {
-          clearInterval(pollId);
-          chrome.storage.local.set({ 
-            currentState: 'ready',
-            generatedNotes: data.notes_data || null,
-            warnings: data.warnings || []
-          });
-        } else if (data.status === 'failed') {
-          clearInterval(pollId);
-          const errMsg = data.message || "NoteCraft Backend failed to process the meeting.";
-          alert(`NoteCraft Backend failed: ${errMsg}`);
-          chrome.storage.local.set({ currentState: 'idle', errorMessage: errMsg });
-        }
+          const data = response.data;
+          if (data.status === 'ready' || data.status === 'ready_with_warnings') {
+            clearInterval(pollId);
+            chrome.storage.local.set({ 
+              currentState: 'ready',
+              generatedNotes: data.notes_data || null,
+              warnings: data.warnings || []
+            });
+          } else if (data.status === 'failed') {
+            clearInterval(pollId);
+            const errMsg = data.message || "NoteCraft Backend failed to process the meeting.";
+            alert(`NoteCraft Backend failed: ${errMsg}`);
+            chrome.storage.local.set({ currentState: 'idle', errorMessage: errMsg });
+          }
 
-        failCount = 0;
+          failCount = 0;
+        });
       });
     }, POLL_INTERVAL);
   }

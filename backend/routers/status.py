@@ -128,24 +128,47 @@
 
 #  new code 
 import os
+import re
 import uuid
 from typing import Optional
 from fastapi import APIRouter, Header, HTTPException
-from services.firebase_admin_service import verify_id_token_optional
 from fastapi.responses import FileResponse
-from starlette.background import BackgroundTask
 
 from models import StatusResponse
-from session.store import get_session, delete_session
 from services.export import export_documents
+from services.firebase_admin_service import verify_id_token, verify_id_token_optional
+from session.store import get_output_owner, get_session
 
 router = APIRouter()
 
-OUTPUTS_DIR = os.path.abspath(
+OUTPUTS_DIR = os.path.realpath(
     os.path.join(os.path.dirname(__file__), "..", "outputs")
 )
-
 os.makedirs(OUTPUTS_DIR, exist_ok=True)
+
+_SAFE_SESSION_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{3,128}$")
+_SAFE_FILENAME_RE = re.compile(r"^[a-zA-Z0-9_.\- ]+\.(docx|pdf)$")
+
+
+def _validate_session_id(session_id: str) -> str:
+    if not session_id or not _SAFE_SESSION_ID_RE.fullmatch(session_id.strip()):
+        raise HTTPException(status_code=400, detail="Invalid session identifier.")
+    return session_id.strip()
+
+
+def _resolve_safe_output_path(filename: str) -> str:
+    if not filename or ".." in filename or "/" in filename or "\\" in filename or "\x00" in filename:
+        raise HTTPException(status_code=400, detail="Invalid filename.")
+    if not _SAFE_FILENAME_RE.fullmatch(filename):
+        raise HTTPException(status_code=400, detail="Invalid file type or filename.")
+
+    candidate = os.path.realpath(os.path.join(OUTPUTS_DIR, filename))
+    try:
+        if os.path.commonpath([OUTPUTS_DIR, candidate]) != OUTPUTS_DIR:
+            raise HTTPException(status_code=400, detail="Invalid file path.")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid file path.")
+    return candidate
 
 
 # ─────────────────────────────────────────────
@@ -201,9 +224,12 @@ async def export_docx_from_json(
 # GET STATUS
 # ─────────────────────────────────────────────
 @router.get("/status", response_model=StatusResponse)
-async def get_status(session_id: str):
-
-    session = get_session(session_id)
+async def get_status(
+    session_id: str,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+):
+    sid = _validate_session_id(session_id)
+    session = get_session(sid)
 
     if not session:
         raise HTTPException(
@@ -211,8 +237,14 @@ async def get_status(session_id: str):
             detail="Session not found"
         )
 
+    owner_uid = session.get("user_id")
+    if owner_uid:
+        user = verify_id_token(authorization)
+        if user["uid"] != owner_uid:
+            raise HTTPException(status_code=403, detail="Access denied to this session.")
+
     return StatusResponse(
-        session_id=session_id,
+        session_id=sid,
         status=session.get("status", "processing"),
         stage=session.get("stage", "pending"),
         provider=session.get("provider"),
@@ -227,105 +259,74 @@ async def get_status(session_id: str):
 
 
 # ─────────────────────────────────────────────
-# DIRECT FILE DOWNLOAD
+# DIRECT FILE DOWNLOAD (AUTHENTICATED + OWNER CHECKED)
 # ─────────────────────────────────────────────
 @router.get("/outputs/{filename}")
-async def download_file(filename: str):
+async def download_file(
+    filename: str,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+):
+    user = verify_id_token(authorization)
+    file_path = _resolve_safe_output_path(filename)
 
-    file_path = os.path.abspath(
-        os.path.join(OUTPUTS_DIR, filename)
-    )
-
-    print("📥 Download request:", file_path)
+    owner_uid = get_output_owner(filename)
+    if not owner_uid:
+        raise HTTPException(status_code=404, detail="File not found")
+    if owner_uid != user["uid"]:
+        raise HTTPException(status_code=403, detail="Access denied to this document.")
 
     if not os.path.exists(file_path):
+        raise HTTPException(status_code=404, detail="File not found")
 
-        print("❌ File not found")
-
-        raise HTTPException(
-            status_code=404,
-            detail="File not found"
-        )
-
-    # DOCX MIME
     if filename.endswith(".docx"):
-
         media_type = (
             "application/vnd.openxmlformats-officedocument."
             "wordprocessingml.document"
         )
-
-    # PDF MIME
     elif filename.endswith(".pdf"):
-
         media_type = "application/pdf"
-
     else:
+        raise HTTPException(status_code=400, detail="Invalid file type")
 
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid file type"
-        )
-
-    # IMPORTANT
-    # DO NOT DELETE FILE IMMEDIATELY
     return FileResponse(
         path=file_path,
-        filename=filename,
+        filename=os.path.basename(file_path),
         media_type=media_type,
     )
 
 
 # ─────────────────────────────────────────────
-# DOWNLOAD BY SESSION
+# DOWNLOAD BY SESSION (AUTHENTICATED + OWNER CHECKED)
 # ─────────────────────────────────────────────
 @router.get("/download/{session_id}")
-async def download_by_session(session_id: str):
-
-    session = get_session(session_id)
+async def download_by_session(
+    session_id: str,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+):
+    user = verify_id_token(authorization)
+    sid = _validate_session_id(session_id)
+    session = get_session(sid)
 
     if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
 
-        raise HTTPException(
-            status_code=404,
-            detail="Session not found"
-        )
+    owner_uid = session.get("user_id")
+    if not owner_uid or owner_uid != user["uid"]:
+        raise HTTPException(status_code=403, detail="Access denied to this document.")
 
     docx_url = session.get("docx_url")
-
     if not docx_url:
-
-        raise HTTPException(
-            status_code=404,
-            detail="DOCX not ready"
-        )
+        raise HTTPException(status_code=404, detail="DOCX not ready")
 
     filename = os.path.basename(docx_url)
-
-    file_path = os.path.abspath(
-        os.path.join(OUTPUTS_DIR, filename)
-    )
-
-    print("📥 Session download:", file_path)
+    file_path = _resolve_safe_output_path(filename)
 
     if not os.path.exists(file_path):
+        raise HTTPException(status_code=404, detail="Generated file missing")
 
-        raise HTTPException(
-            status_code=404,
-            detail="Generated file missing"
-        )
-
-    # FILE SIZE DEBUG
     size = os.path.getsize(file_path)
-
-    print(f"📄 File size: {size} bytes")
-
     if size < 1000:
-
-        raise HTTPException(
-            status_code=500,
-            detail="Generated DOCX is corrupted or empty"
-        )
+        raise HTTPException(status_code=500, detail="Generated DOCX is corrupted or empty")
 
     return FileResponse(
         path=file_path,

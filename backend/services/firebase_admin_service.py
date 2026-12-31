@@ -25,12 +25,14 @@ try:
     import firebase_admin
     from firebase_admin import auth as fb_auth
     from firebase_admin import credentials as fb_credentials
+    from firebase_admin import firestore as fb_firestore
     from firebase_admin import storage as fb_storage
     _HAS_FIREBASE_SDK = True
 except ImportError:
     firebase_admin = None
     fb_auth = None
     fb_credentials = None
+    fb_firestore = None
     fb_storage = None
     _HAS_FIREBASE_SDK = False
 
@@ -255,4 +257,98 @@ def delete_template_blob(uid: str, template_id: str) -> bool:
         return False
     except Exception as e:
         print(f"[FIREBASE_STORAGE] Delete failed for {uid}/{template_id}: {e}")
+        return False
+
+
+# ── Firestore Persistence for Template Metadata (Survives Render Restarts) ──
+def _firestore_client():
+    if not _ensure_initialized() or fb_firestore is None:
+        return None
+    try:
+        return fb_firestore.client()
+    except Exception as e:
+        print(f"[FIREBASE_FIRESTORE] Client error: {e}")
+        return None
+
+
+def save_template_metadata(uid: str, record: dict) -> bool:
+    db = _firestore_client()
+    if not db or not uid or not record or not record.get("templateId"):
+        return False
+    try:
+        doc_ref = (
+            db.collection("users")
+            .document(uid)
+            .collection("templates")
+            .document(record["templateId"])
+        )
+        doc_ref.set(record, merge=True)
+        return True
+    except Exception as e:
+        print(f"[FIREBASE_FIRESTORE] Save metadata failed for {uid}/{record.get('templateId')}: {e}")
+        return False
+
+
+def list_template_metadata(uid: str, category: Optional[str] = None) -> Optional[list]:
+    db = _firestore_client()
+    if not db or not uid:
+        return None
+    try:
+        col = db.collection("users").document(uid).collection("templates")
+        docs = col.stream()
+        results = []
+        for snap in docs:
+            data = snap.to_dict() or {}
+            if not data.get("templateId"):
+                data["templateId"] = snap.id
+            if category and data.get("category") != category:
+                continue
+            results.append(data)
+        return results
+    except Exception as e:
+        print(f"[FIREBASE_FIRESTORE] List metadata failed for {uid}: {e}")
+        return None
+
+
+def get_template_metadata(uid: str, template_id: str) -> Optional[dict]:
+    db = _firestore_client()
+    if not db or not uid or not template_id:
+        return None
+    try:
+        snap = (
+            db.collection("users")
+            .document(uid)
+            .collection("templates")
+            .document(template_id)
+            .get()
+        )
+        if not snap.exists:
+            return None
+        data = snap.to_dict() or {}
+        if not data.get("templateId"):
+            data["templateId"] = snap.id
+        return data
+    except Exception as e:
+        print(f"[FIREBASE_FIRESTORE] Get metadata failed for {uid}/{template_id}: {e}")
+        return None
+
+
+def delete_template_metadata(uid: str, template_id: str) -> bool:
+    db = _firestore_client()
+    if not db or not uid or not template_id:
+        return False
+    try:
+        doc_ref = (
+            db.collection("users")
+            .document(uid)
+            .collection("templates")
+            .document(template_id)
+        )
+        snap = doc_ref.get()
+        if not snap.exists:
+            return False
+        doc_ref.delete()
+        return True
+    except Exception as e:
+        print(f"[FIREBASE_FIRESTORE] Delete metadata failed for {uid}/{template_id}: {e}")
         return False

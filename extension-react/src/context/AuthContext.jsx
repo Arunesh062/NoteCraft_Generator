@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { 
-  onAuthStateChanged, 
+  onIdTokenChanged, 
   signInWithEmailAndPassword, 
   createUserWithEmailAndPassword, 
   signOut as firebaseSignOut,
@@ -13,22 +13,62 @@ const AuthContext = createContext({
   loading: true,
   signup: async () => {},
   login: async () => {},
-  logout: async () => {}
+  logout: async () => {},
+  getFreshIdToken: async () => null
 });
+
+const syncAuthStorage = (uid, token) => {
+  if (typeof chrome === 'undefined' || !chrome?.storage?.local) return;
+  if (uid) {
+    chrome.storage.local.set({
+      nc_current_uid: uid,
+      ...(token ? { nc_id_token: token } : {}),
+    });
+  } else {
+    chrome.storage.local.remove(['nc_current_uid', 'nc_id_token']);
+  }
+};
 
 export const AuthProvider = ({ children }) => {
   const [currentUser, setCurrentUser] = useState(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    // Listen for auth state changes from Firebase
-    const unsubscribe = onAuthStateChanged(auth, (user) => {
+    // onIdTokenChanged fires on sign-in, sign-out, AND automatic hourly token refreshes
+    const unsubscribe = onIdTokenChanged(auth, async (user) => {
       setCurrentUser(user);
+      if (user) {
+        try {
+          const token = await user.getIdToken();
+          syncAuthStorage(user.uid, token);
+        } catch (err) {
+          console.warn('[AuthContext] Failed to refresh Firebase ID token:', err?.message || err);
+          syncAuthStorage(user.uid, null);
+        }
+      } else {
+        syncAuthStorage(null, null);
+      }
       setLoading(false);
     });
 
     return () => unsubscribe();
   }, []);
+
+  /**
+   * Returns a valid, refreshed Firebase ID token. Safely returns null on failure.
+   */
+  const getFreshIdToken = async (forceRefresh = false) => {
+    const user = auth?.currentUser;
+    if (!user) return null;
+    try {
+      const token = await user.getIdToken(forceRefresh);
+      syncAuthStorage(user.uid, token);
+      return token;
+    } catch (err) {
+      console.warn('[AuthContext] Token refresh error:', err?.message || err);
+      return null;
+    }
+  };
 
   /**
    * Creates a new Firebase Auth account with email, password, and updates display name.
@@ -65,7 +105,8 @@ export const AuthProvider = ({ children }) => {
     loading,
     signup,
     login,
-    logout
+    logout,
+    getFreshIdToken
   };
 
   return (

@@ -1,7 +1,10 @@
 from typing import Dict, Any, List, Optional
 
+import os
+
 # ── In-memory store ────────────────────────────────────────────
 sessions: Dict[str, Any] = {}
+output_owners: Dict[str, str] = {}
 
 
 def create_session(session_id: str, participants: List[str], speaker_timeline: List[dict], mode: str = "mom"):
@@ -109,6 +112,15 @@ def save_urls(session_id: str, pdf_url: str, docx_url: str):
     if session_id in sessions:
         sessions[session_id]["pdf_url"]  = pdf_url
         sessions[session_id]["docx_url"] = docx_url
+        owner_uid = sessions[session_id].get("user_id")
+        if owner_uid:
+            for url in (pdf_url, docx_url):
+                if url:
+                    output_owners[os.path.basename(url)] = owner_uid
+
+
+def get_output_owner(filename: str) -> Optional[str]:
+    return output_owners.get(os.path.basename(filename))
 
 
 def get_session(session_id: str) -> Optional[dict]:

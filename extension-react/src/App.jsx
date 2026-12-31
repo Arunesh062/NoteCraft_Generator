@@ -56,7 +56,7 @@ const mapStateToScreen = (state) => {
 /* ── Inner App Main component ─────────────────────────────────── */
 
 const AppMain = ({ mode = 'popup' }) => {
-  const { currentUser, loading, logout } = useAuth();
+  const { currentUser, loading, logout, getFreshIdToken } = useAuth();
   const [authView, setAuthView] = useState('login'); // 'login' | 'signup'
 
   /* ── state ── */
@@ -293,9 +293,42 @@ const AppMain = ({ mode = 'popup' }) => {
     }
   };
 
-  const handleDownload = () => {
-    chrome.storage.local.get(['currentSession'], (data) => {
-      window.open(`${BACKEND_URL}/download/${data.currentSession}`, '_blank');
+  /* ── Answer live token refresh requests from content.jsx (for >1h recordings) ── */
+  useEffect(() => {
+    const onTokenRequest = async () => {
+      const token = await getFreshIdToken(true);
+      window.dispatchEvent(new CustomEvent('nc-token-response', { detail: { token } }));
+    };
+    window.addEventListener('nc-request-token', onTokenRequest);
+    return () => window.removeEventListener('nc-request-token', onTokenRequest);
+  }, [getFreshIdToken]);
+
+  const handleDownload = async () => {
+    if (typeof chrome === 'undefined' || !chrome?.storage?.local) return;
+    chrome.storage.local.get(['currentSession'], async (data) => {
+      const sid = data.currentSession;
+      if (!sid) return;
+      try {
+        const token = await getFreshIdToken();
+        const response = await fetch(`${BACKEND_URL}/download/${encodeURIComponent(sid)}`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+        if (!response.ok) {
+          throw new Error(`Download failed (HTTP ${response.status})`);
+        }
+        const blob = await response.blob();
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `NoteCraft_${sid.slice(0, 8)}.docx`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        window.URL.revokeObjectURL(url);
+      } catch (err) {
+        console.error('Authenticated DOCX download error:', err);
+        setSaveError('Could not download the DOCX file. Please sign in again and retry.');
+      }
     });
   };
 

@@ -23,8 +23,10 @@ services:
         value: allam-2-7b
       - key: LLM_TIMEOUT
         value: "300"
+      - key: ENVIRONMENT
+        value: production
       - key: ALLOWED_ORIGINS
-        value: "*"
+        sync: false
       - key: STT_API_KEY
         sync: false
       - key: LLM_API_KEY
