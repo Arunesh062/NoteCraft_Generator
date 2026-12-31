@@ -1,4 +1,6 @@
-# from fastapi import APIRouter, HTTPException
+# from typing import Optional
+# from fastapi import APIRouter, Header, HTTPException
+# from services.firebase_admin_service import verify_id_token_optional
 # from fastapi.responses import FileResponse
 # from starlette.background import BackgroundTask
 # import os
@@ -127,7 +129,9 @@
 #  new code 
 import os
 import uuid
-from fastapi import APIRouter, HTTPException
+from typing import Optional
+from fastapi import APIRouter, Header, HTTPException
+from services.firebase_admin_service import verify_id_token_optional
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
@@ -148,14 +152,31 @@ os.makedirs(OUTPUTS_DIR, exist_ok=True)
 # EXPORT DOCX FROM STORED JSON
 # ─────────────────────────────────────────────
 @router.post("/export-docx")
-async def export_docx_from_json(payload: dict):
+async def export_docx_from_json(
+    payload: dict,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+):
     notes = payload.get("generated_notes") or payload.get("mom_json") or payload
     if not isinstance(notes, dict):
         raise HTTPException(status_code=400, detail="Invalid notes payload")
 
+    # Never trust client-supplied user_id; verify Firebase ID token if provided
+    verified_user = verify_id_token_optional(authorization)
+    verified_uid = verified_user["uid"] if verified_user else None
+
     session_id = str(payload.get("session_id") or payload.get("id") or f"hist_{uuid.uuid4().hex[:8]}")
+    template_id = payload.get("template_id")
+    template_config = payload.get("template_config")
+    note_category = payload.get("note_category")
     try:
-        _, docx_url = export_documents(notes, session_id)
+        _, docx_url = export_documents(
+            notes,
+            session_id,
+            template_id=template_id,
+            template_config=template_config,
+            user_id=verified_uid,
+            note_category=note_category,
+        )
         filename = os.path.basename(docx_url)
         file_path = os.path.abspath(os.path.join(OUTPUTS_DIR, filename))
 

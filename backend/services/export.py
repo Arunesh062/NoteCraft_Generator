@@ -8,13 +8,27 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
+from typing import Optional
+
+from services.default_templates import get_default_template
+from services.template_renderer import render_notes_with_settings, render_notes_with_uploaded_docx
+from services.template_store import get_uploaded_template_path, get_user_template
+
 OUTPUTS_DIR = os.path.join(os.path.dirname(__file__), "..", "outputs")
 
 
 # ─────────────────────────────────────────────
 # MAIN EXPORT FUNCTION
 # ─────────────────────────────────────────────
-def export_documents(mom_json: dict, session_id: str) -> tuple:
+def export_documents(
+    mom_json: dict,
+    session_id: str,
+    *,
+    template_id: Optional[str] = None,
+    template_config: Optional[dict] = None,
+    user_id: Optional[str] = None,
+    note_category: Optional[str] = None,
+) -> tuple:
 
     os.makedirs(OUTPUTS_DIR, exist_ok=True)
 
@@ -37,8 +51,46 @@ def export_documents(mom_json: dict, session_id: str) -> tuple:
 
     doc_type = mom_json.get("document_type", "mom")
     if doc_type == "class_notes" or doc_type == "online_session":
-        _generate_class_notes_docx(mom_json, docx_path)
+        category = note_category if note_category in ("class_notes", "webinar_notes") else "class_notes"
+        rendered_with_template = False
+
+        # 1. Explicit template config passed directly (customized or default settings)
+        if template_config and isinstance(template_config, dict) and (
+            template_config.get("design") or template_config.get("structure")
+        ):
+            render_notes_with_settings(mom_json, template_config, docx_path)
+            rendered_with_template = True
+
+        # 2. Look up template by ID (uploaded user template, customized user template, or system default)
+        elif template_id:
+            default_tpl = get_default_template(template_id)
+            if default_tpl:
+                render_notes_with_settings(mom_json, default_tpl["customizationSettings"], docx_path)
+                rendered_with_template = True
+            elif user_id:
+                user_tpl = get_user_template(user_id, template_id)
+                if user_tpl:
+                    if user_tpl.get("templateType") == "uploaded":
+                        tpl_path = get_uploaded_template_path(user_id, template_id)
+                        if tpl_path:
+                            render_notes_with_uploaded_docx(mom_json, tpl_path, docx_path, category=category)
+                            rendered_with_template = True
+                    elif user_tpl.get("customizationSettings"):
+                        render_notes_with_settings(mom_json, user_tpl["customizationSettings"], docx_path)
+                        rendered_with_template = True
+                elif template_id.startswith("tpl_"):
+                    # After a Render restart, local index.json may be empty even though
+                    # the uploaded .docx still exists in Firebase Storage — restore directly.
+                    tpl_path = get_uploaded_template_path(user_id, template_id, allow_storage_restore=True)
+                    if tpl_path:
+                        render_notes_with_uploaded_docx(mom_json, tpl_path, docx_path, category=category)
+                        rendered_with_template = True
+
+        # 3. Legacy fallback when no template is selected
+        if not rendered_with_template:
+            _generate_class_notes_docx(mom_json, docx_path)
     else:
+        # MOM Mode remains completely unchanged
         _generate_docx(mom_json, docx_path)
 
     return None, f"/outputs/{filename}.docx"

@@ -8,7 +8,8 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from routers import chunks, finalize, status
+from routers import chunks, finalize, status, templates
+from services.firebase_admin_service import get_init_status as get_firebase_status
 from services.llm_client import LLM_PROVIDER, MODEL
 
 app = FastAPI(title="NoteCraft AI Backend (CPU Only)", version="3.0.0")
@@ -29,9 +30,10 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.include_router(chunks.router,   tags=["Chunks"])
-app.include_router(finalize.router, tags=["Finalize"])
-app.include_router(status.router,   tags=["Status"])
+app.include_router(chunks.router,    tags=["Chunks"])
+app.include_router(finalize.router,  tags=["Finalize"])
+app.include_router(status.router,    tags=["Status"])
+app.include_router(templates.router, tags=["Templates"])
 
 OUTPUTS_DIR = os.path.join(os.path.dirname(__file__), "outputs")
 os.makedirs(OUTPUTS_DIR, exist_ok=True)
@@ -63,4 +65,5 @@ async def config_status():
         "llm_provider": os.getenv("LLM_PROVIDER", LLM_PROVIDER),
         "llm_configured": bool(llm_url),
         "llm_model": os.getenv("LLM_MODEL", MODEL),
+        "firebase": get_firebase_status(),
     }

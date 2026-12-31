@@ -2,7 +2,11 @@ import React, { useState } from 'react';
 import { ArrowLeft, Download, Loader2, Calendar, User, FileText, BookOpen } from 'lucide-react';
 import { BACKEND_URL } from '../../config';
 
+import { useAuth } from '../context/AuthContext';
+import { getAuthHeaders } from '../services/templateService';
+
 const NoteDetail = ({ note, onBack }) => {
+  const { currentUser } = useAuth();
   const [downloading, setDownloading] = useState(false);
   const [downloadErr, setDownloadErr] = useState('');
 
@@ -15,12 +19,16 @@ const NoteDetail = ({ note, onBack }) => {
     setDownloading(true);
     setDownloadErr('');
     try {
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
       const response = await fetch(`${BACKEND_URL}/export-docx`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           session_id: note.id || note.sessionId,
-          generated_notes: data
+          generated_notes: data,
+          template_id: note.templateId || undefined,
+          template_config: note.templateConfig || undefined,
+          note_category: note.noteCategory || undefined,
         })
       });
 

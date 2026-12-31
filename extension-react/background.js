@@ -8,7 +8,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.action === 'FINALIZE_SESSION') {
-    finalizeSession(message.data)
+    finalizeSession(message.data, message.idToken || null)
       .then((res) => sendResponse(res))
       .catch((err) => sendResponse({ ok: false, error: err.message }));
     return true; // Keep channel open for async response
@@ -66,14 +66,18 @@ async function uploadData(message) {
 }
 
 /**
- * Sends finalization request to the backend.
+ * Sends finalization request to the backend with optional Firebase ID token.
  */
-async function finalizeSession(data) {
+async function finalizeSession(data, idToken = null) {
   try {
     console.log(`[Background] Triggering /finalize for session:`, data?.session_id);
+    const headers = { 'Content-Type': 'application/json' };
+    if (idToken) {
+      headers['Authorization'] = `Bearer ${idToken}`;
+    }
     const response = await fetch(`${BACKEND_URL}/finalize`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(data)
     });
 

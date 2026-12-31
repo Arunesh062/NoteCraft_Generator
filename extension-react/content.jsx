@@ -186,8 +186,16 @@ import { BACKEND_URL } from './config.js';
 
     chrome.storage.local.set({ currentState: 'processing' });
 
-    chrome.storage.local.get(['selectedMode'], (res) => {
+    chrome.storage.local.get(['selectedMode', 'nc_note_category', 'nc_active_templates', 'nc_current_uid', 'nc_id_token'], (res) => {
       const mode = res.selectedMode || 'mom';
+      const noteCategory = res.nc_note_category || 'class_notes';
+      const uid = res.nc_current_uid || null;
+      const idToken = res.nc_id_token || null;
+      const allActiveTemplates = res.nc_active_templates || {};
+      const userTemplatesMap = (uid && allActiveTemplates[uid] && typeof allActiveTemplates[uid] === 'object')
+        ? allActiveTemplates[uid]
+        : {};
+      const activeTpl = mode === 'class_notes' ? userTemplatesMap[noteCategory] : null;
 
       try {
         chrome.runtime.sendMessage({
@@ -195,9 +203,13 @@ import { BACKEND_URL } from './config.js';
           data: {
             session_id: currentSession,
             mode: mode,
+            note_category: mode === 'class_notes' ? noteCategory : undefined,
+            template_id: activeTpl?.templateId || undefined,
+            template_config: activeTpl?.customizationSettings || undefined,
             participants,
             speaker_timeline: speakerTimeline
-          }
+          },
+          idToken
         }, (response) => {
           if (chrome.runtime.lastError) {
             console.error("❌ NoteCraft Finalize Error:", chrome.runtime.lastError.message);

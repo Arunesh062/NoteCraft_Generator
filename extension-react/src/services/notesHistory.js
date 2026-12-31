@@ -16,7 +16,7 @@ import { db } from '../firebase';
  *
  * Uses setDoc with noteId (sessionId) to ensure idempotency.
  */
-export async function saveNoteToHistory(uid, noteId, mode, generatedNotes) {
+export async function saveNoteToHistory(uid, noteId, mode, generatedNotes, templateInfo = null) {
   if (!uid || !noteId) {
     throw new Error('User ID and Note ID are required to save note.');
   }
@@ -35,7 +35,14 @@ export async function saveNoteToHistory(uid, noteId, mode, generatedNotes) {
     sourceType,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
-    generatedNotes: generatedNotes || {}
+    generatedNotes: generatedNotes || {},
+    ...(templateInfo ? {
+      noteCategory: templateInfo.category || null,
+      templateId: templateInfo.templateId || null,
+      templateName: templateInfo.templateName || null,
+      templateType: templateInfo.templateType || null,
+      templateConfig: templateInfo.customizationSettings || null,
+    } : {}),
   };
 
   await setDoc(noteRef, noteData, { merge: true });

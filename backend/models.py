@@ -24,6 +24,10 @@ class ChunkMeta(BaseModel):
 class FinalizeRequest(BaseModel):
     session_id:       str
     mode:             Optional[str] = "mom"
+    note_category:    Optional[str] = None
+    template_id:      Optional[str] = None
+    template_config:  Optional[dict] = None
+    user_id:          Optional[str] = None
     participants:     List[str] = []
     speaker_timeline: List[SpeakerEvent] = []
 

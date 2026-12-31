@@ -23,6 +23,16 @@ import Login from './components/Login';
 import Signup from './components/Signup';
 import HistoryList from './components/HistoryList';
 import { saveNoteToHistory } from './services/notesHistory';
+import ActiveTemplate from './components/templates/ActiveTemplate';
+import TemplateManagement from './components/templates/TemplateManagement';
+import TemplatePreview from './components/templates/TemplatePreview';
+import {
+  getActiveTemplatesMap,
+  getSavedNoteCategory,
+  setSavedNoteCategory,
+  clearActiveTemplate,
+  getFirebaseIdToken,
+} from './services/templateService';
 
 /* ── helpers ──────────────────────────────────────────────────── */
 
@@ -62,6 +72,10 @@ const AppMain = ({ mode = 'popup' }) => {
   const [isVisible,      setIsVisible]      = useState(true);
   const [selectedMode,   setSelectedMode]   = useState('mom');     // mom | class_notes
   const [saveError,      setSaveError]      = useState('');
+  const [noteCategory,   setNoteCategory]   = useState('class_notes'); // class_notes | webinar_notes
+  const [activeTemplates, setActiveTemplates] = useState({});
+  const [tplModalState,  setTplModalState]  = useState({ open: false, section: 'defaults' });
+  const [previewActiveTpl, setPreviewActiveTpl] = useState(null);
 
   /* ── refs (immune to render cycles) ── */
   const posRef          = useRef(DEFAULT_POS); // always reflects latest position
@@ -155,13 +169,16 @@ const AppMain = ({ mode = 'popup' }) => {
       if (savedSessionRef.current === sessionId) return;
 
       if (typeof chrome !== 'undefined' && chrome?.storage?.local) {
-        chrome.storage.local.get(['generatedNotes', 'selectedMode'], async (data) => {
+        chrome.storage.local.get(['generatedNotes', 'selectedMode', 'nc_note_category', 'nc_active_templates'], async (data) => {
           const notes = data.generatedNotes || {};
           const modeToSave = data.selectedMode || selectedMode || 'mom';
+          const cat = data.nc_note_category || noteCategory || 'class_notes';
+          const userTplMap = data.nc_active_templates?.[currentUser.uid] || {};
+          const tplInfo = modeToSave === 'class_notes' ? (userTplMap[cat] || activeTemplates?.[cat] || null) : null;
           try {
             savedSessionRef.current = sessionId;
             setSaveError('');
-            await saveNoteToHistory(currentUser.uid, sessionId, modeToSave, notes);
+            await saveNoteToHistory(currentUser.uid, sessionId, modeToSave, notes, tplInfo);
             console.log('✅ Note automatically saved to Firestore history for user:', currentUser.uid);
           } catch (err) {
             console.error('❌ Firestore note save error:', err);
@@ -171,6 +188,49 @@ const AppMain = ({ mode = 'popup' }) => {
       }
     }
   }, [screen, currentUser?.uid, sessionId]);
+
+  /* ── Sync active templates & UID for content.jsx (strictly per user) ── */
+  useEffect(() => {
+    getSavedNoteCategory().then(setNoteCategory).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (currentUser?.uid) {
+      getActiveTemplatesMap(currentUser.uid).then(setActiveTemplates).catch(() => setActiveTemplates({}));
+      getFirebaseIdToken().then((token) => {
+        if (typeof chrome !== 'undefined' && chrome?.storage?.local) {
+          chrome.storage.local.set({
+            nc_current_uid: currentUser.uid,
+            ...(token ? { nc_id_token: token } : {}),
+          });
+        }
+      });
+    } else {
+      setActiveTemplates({});
+      if (typeof chrome !== 'undefined' && chrome?.storage?.local) {
+        chrome.storage.local.remove(['nc_current_uid', 'nc_id_token']);
+      }
+    }
+  }, [currentUser?.uid]);
+
+  const handleNoteCategoryChange = (newCat) => {
+    setNoteCategory(newCat);
+    setSavedNoteCategory(newCat);
+  };
+
+  const handleActiveTemplateChange = (cat, tpl) => {
+    setActiveTemplates((prev) => {
+      const next = { ...prev };
+      if (tpl) next[cat] = tpl;
+      else delete next[cat];
+      return next;
+    });
+  };
+
+  const handleClearActiveTemplate = async () => {
+    await clearActiveTemplate(noteCategory, currentUser?.uid);
+    handleActiveTemplateChange(noteCategory, null);
+  };
 
   /* ── mode change handler ── */
   const handleModeChange = (newMode) => {
@@ -205,9 +265,13 @@ const AppMain = ({ mode = 'popup' }) => {
   }, [screen]);
 
   /* ── recording actions ── */
-  const handleStart = () => {
+  const handleStart = async () => {
     if (typeof chrome !== 'undefined' && chrome?.storage?.local) {
-      chrome.storage.local.set({ selectedMode });
+      const token = await getFirebaseIdToken();
+      chrome.storage.local.set({
+        selectedMode,
+        ...(token ? { nc_id_token: token } : {}),
+      });
     }
 
     if (mode === 'popup') {
@@ -517,6 +581,16 @@ const AppMain = ({ mode = 'popup' }) => {
                       </button>
                     </div>
                   </div>
+                  {selectedMode === 'class_notes' && (
+                    <ActiveTemplate
+                      noteCategory={noteCategory}
+                      onCategoryChange={handleNoteCategoryChange}
+                      activeTemplate={activeTemplates?.[noteCategory] || null}
+                      onOpenSection={(section) => setTplModalState({ open: true, section })}
+                      onPreviewActive={() => setPreviewActiveTpl(activeTemplates?.[noteCategory] || null)}
+                      onClearActive={handleClearActiveTemplate}
+                    />
+                  )}
                   <button onClick={handleStart} className="nc-btn nc-btn-primary">
                     <Play size={16} /> Start Recording
                   </button>
@@ -587,6 +661,26 @@ const AppMain = ({ mode = 'popup' }) => {
           )}
         </div>
       </div>
+
+      {/* ── TEMPLATE MANAGEMENT MODAL ───────────────────────── */}
+      {tplModalState.open && (
+        <TemplateManagement
+          uid={currentUser?.uid}
+          initialCategory={noteCategory}
+          initialSection={tplModalState.section}
+          activeTemplates={activeTemplates}
+          onActiveTemplateChange={handleActiveTemplateChange}
+          onClose={() => setTplModalState({ open: false, section: 'defaults' })}
+        />
+      )}
+
+      {/* ── QUICK PREVIEW ACTIVE TEMPLATE ───────────────────── */}
+      {previewActiveTpl && (
+        <TemplatePreview
+          template={previewActiveTpl}
+          onClose={() => setPreviewActiveTpl(null)}
+        />
+      )}
     </>
   );
 };

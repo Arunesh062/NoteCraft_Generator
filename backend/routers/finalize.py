@@ -1,6 +1,8 @@
 import asyncio
 from datetime import datetime
-from fastapi import APIRouter, HTTPException
+from typing import Optional
+from fastapi import APIRouter, Header, HTTPException
+from services.firebase_admin_service import verify_id_token_optional
 from models import FinalizeRequest
 from session.store import (
     get_session,
@@ -35,13 +37,19 @@ CHUNK_GROUP_SIZE = 5
 
 # ── POST /finalize ─────────────────────────────────────────────
 @router.post("/finalize")
-async def finalize(request: FinalizeRequest):
+async def finalize(
+    request: FinalizeRequest,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+):
     """
     Triggered when user clicks End Meeting.
     Runs full pipeline in background and returns status immediately.
+    Never trusts client-supplied user_id; verifies Firebase ID token when provided.
     """
     session_id = request.session_id
     mode       = request.mode or "mom"
+    verified_user = verify_id_token_optional(authorization)
+    verified_uid = verified_user["uid"] if verified_user else None
 
     if mode not in ["mom", "class_notes"]:
         raise HTTPException(
@@ -65,6 +73,16 @@ async def finalize(request: FinalizeRequest):
         ]
     if request.participants:
         session["participants"] = request.participants
+    if request.note_category:
+        session["note_category"] = request.note_category
+    if request.template_id:
+        session["template_id"] = request.template_id
+    if request.template_config:
+        session["template_config"] = request.template_config
+    if verified_uid:
+        session["user_id"] = verified_uid
+    else:
+        session["user_id"] = None
 
     set_session_status(session_id, status="processing", stage="starting")
     asyncio.create_task(run_pipeline(session_id))
@@ -182,7 +200,14 @@ async def run_pipeline(session_id: str):
         # ── Step 6: Document export ────────────────────────────
         set_session_status(session_id, status="processing", stage="export")
         print(f"[FINALIZE] Exporting document for session {session_id}...")
-        pdf_url, docx_url = export_documents(final_json, session_id)
+        pdf_url, docx_url = export_documents(
+            final_json,
+            session_id,
+            template_id=session.get("template_id"),
+            template_config=session.get("template_config"),
+            user_id=session.get("user_id"),
+            note_category=session.get("note_category"),
+        )
         save_urls(session_id, pdf_url, docx_url)
 
         # Metrics
